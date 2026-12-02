@@ -36,11 +36,20 @@ export function AuthProvider({ children }) {
 
   const login = async (token, refreshToken = null) => {
     if (!token) return;
-    await saveToken(token);
-    if (refreshToken) {
-      await saveRefreshToken(refreshToken);
+    try {
+      await saveToken(token);
+      if (refreshToken) {
+        await saveRefreshToken(refreshToken);
+      }
+      setIsLoggedIn(true);
+    } catch (loginErr) {
+      try {
+        await clearTokens();
+      } catch (_cleanupErr) {
+        console.warn('Partial login token cleanup failed.');
+      }
+      throw loginErr;
     }
-    setIsLoggedIn(true);
   };
 
   const logout = async () => {
@@ -48,24 +57,38 @@ export function AuthProvider({ children }) {
     logoutInProgressRef.current = true;
     setIsLoggingOut(true);
 
-    try {
-      const refreshToken = await getRefreshToken();
-      await logoutApi(refreshToken).catch(() => {});
-    } catch (_e) {
-      // ignore
-    }
+    let firstCleanupError = null;
+    const runCleanupStep = async (label, stepFn) => {
+      try {
+        await stepFn();
+      } catch (err) {
+        console.warn(`Logout ${label} failed.`);
+        if (!firstCleanupError) {
+          firstCleanupError = err instanceof Error ? err : new Error(`Logout ${label} failed.`);
+        }
+      }
+    };
 
     try {
-      await clearTokens();
-      clearAuthSession();
-      await AsyncStorage.clear();
-    } catch (_e) {
-      // ignore
+      try {
+        const refreshToken = await getRefreshToken();
+        await logoutApi(refreshToken);
+      } catch (_e) {
+        console.warn('Remote logout revocation failed; continuing local cleanup.');
+      }
+
+      await runCleanupStep('token cleanup', clearTokens);
+      await runCleanupStep('auth session cleanup', clearAuthSession);
+      await runCleanupStep('storage cleanup', () => AsyncStorage.clear());
     } finally {
       setIsLoggedIn(false);
       setIsLoggingOut(false);
       logoutInProgressRef.current = false;
       resetToLogin();
+    }
+
+    if (firstCleanupError) {
+      throw firstCleanupError;
     }
   };
 

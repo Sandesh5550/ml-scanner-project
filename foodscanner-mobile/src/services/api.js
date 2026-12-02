@@ -135,11 +135,59 @@ export async function refreshAccessToken() {
     throw new Error('No access token in refresh response');
   }
 
-  await saveToken(access_token);
-  if (newRefreshToken) {
-    await saveRefreshToken(newRefreshToken);
+  try {
+    await saveToken(access_token);
+    if (newRefreshToken) {
+      await saveRefreshToken(newRefreshToken);
+    }
+  } catch (saveErr) {
+    try {
+      await clearTokens();
+    } catch (_cleanupErr) {
+      console.warn('Partial token refresh cleanup failed.');
+    }
+    throw saveErr;
   }
   return access_token;
+}
+
+async function handleUnauthorizedTeardown() {
+  if (_isHandling401) {
+    return;
+  }
+  _isHandling401 = true;
+
+  try {
+    try {
+      await clearTokens();
+    } catch (_e) {
+      console.warn('Session token cleanup failed during 401 handling.');
+    }
+
+    try {
+      clearAuthSession();
+    } catch (_e) {
+      console.warn('Auth header cleanup failed during 401 handling.');
+    }
+
+    if (typeof _unauthorizedHandler === 'function') {
+      try {
+        _unauthorizedHandler();
+      } catch (_e) {
+        // ignore
+      }
+    } else {
+      try {
+        resetToLogin();
+      } catch (_e) {
+        // ignore
+      }
+    }
+  } finally {
+    setTimeout(() => {
+      _isHandling401 = false;
+    }, 1000);
+  }
 }
 
 export async function logoutApi(refreshToken = null) {
@@ -199,66 +247,14 @@ client.interceptors.response.use(
         _isRefreshing = false;
         onRefreshFailed(refreshErr);
 
-        if (!_isHandling401) {
-          _isHandling401 = true;
-          try {
-            await clearTokens();
-            clearAuthSession();
-          } catch (_e) {
-            // ignore
-          }
-
-          if (typeof _unauthorizedHandler === 'function') {
-            try {
-              _unauthorizedHandler();
-            } catch (_e) {
-              // ignore
-            }
-          } else {
-            try {
-              resetToLogin();
-            } catch (_e) {
-              // ignore
-            }
-          }
-
-          setTimeout(() => {
-            _isHandling401 = false;
-          }, 1000);
-        }
+        await handleUnauthorizedTeardown();
 
         return Promise.reject(error);
       }
     }
 
     if (status === 401 && !isAuthEndpoint && originalRequest?._retry) {
-      if (!_isHandling401) {
-        _isHandling401 = true;
-        try {
-          await clearTokens();
-          clearAuthSession();
-        } catch (_e) {
-          // ignore
-        }
-
-        if (typeof _unauthorizedHandler === 'function') {
-          try {
-            _unauthorizedHandler();
-          } catch (_e) {
-            // ignore
-          }
-        } else {
-          try {
-            resetToLogin();
-          } catch (_e) {
-            // ignore
-          }
-        }
-
-        setTimeout(() => {
-          _isHandling401 = false;
-        }, 1000);
-      }
+      await handleUnauthorizedTeardown();
     }
 
     return Promise.reject(error);
